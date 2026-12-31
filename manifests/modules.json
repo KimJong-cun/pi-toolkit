@@ -1,0 +1,91 @@
+{
+  "local-vault": {
+    "repo": "extensions/local-vault",
+    "live": "extensions/local-vault",
+    "files": [
+      "index.js",
+      "vault.py"
+    ]
+  },
+  "subagent": {
+    "repo": "extensions/subagent",
+    "live": "extensions/subagent",
+    "files": [
+      "agents.ts",
+      "index.ts",
+      "LICENSE"
+    ]
+  },
+  "claude-clay": {
+    "repo": "themes",
+    "live": "themes",
+    "files": [
+      "claude-clay.json"
+    ]
+  },
+  "agents": {
+    "repo": "agents",
+    "live": "agents",
+    "files": [
+      "planner.md",
+      "reviewer.md",
+      "scout.md",
+      "worker.md"
+    ]
+  },
+  "design-intelligence": {
+    "repo": "skills/design-intelligence",
+    "live": "skills/design-intelligence",
+    "files": [
+      "SKILL.md",
+      "SOURCES.md",
+      "knowledge/patterns.md",
+      "references/direction.md",
+      "references/verification.md",
+      "scripts/audit.mjs",
+      "scripts/search.mjs",
+      "templates/DESIGN.md",
+      "tests/verify.mjs"
+    ]
+  },
+  "pi-lsp-global": {
+    "repo": "extensions/pi-lsp-global",
+    "live": "npm/pi-lsp-global",
+    "files": [
+      "LICENSE",
+      "dist/index.js",
+      "dist/lsp-daemon.js",
+      "package-lock.json",
+      "package.json"
+    ]
+  },
+  "global-memory": {
+    "repo": "extensions/global-memory",
+    "live": "extensions",
+    "files": [
+      "global-memory.ts"
+    ]
+  },
+  "core": {
+    "repo": "core",
+    "live": ".",
+    "files": [
+      "AGENTS.md",
+      "caveman.json"
+    ]
+  },
+  "rtk": {
+    "repo": "extensions/rtk",
+    "live": "extensions",
+    "files": [
+      "rtk.ts"
+    ]
+  },
+  "officecli": {
+    "repo": "skills/officecli",
+    "live": "skills/officecli",
+    "files": [
+      "SKILL.md"
+    ]
+  }
+}

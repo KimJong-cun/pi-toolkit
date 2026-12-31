@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+"""Install reviewed Pi modules and project-local bundles."""
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+from urllib.parse import urlsplit
+
+ROOT = Path(__file__).resolve().parent
+LIVE = Path(os.environ.get('PI_CODING_AGENT_DIR', Path.home() / '.pi/agent')).expanduser().absolute()
+MODULES = json.loads((ROOT / 'manifests/modules.json').read_text(encoding='utf8'))
+OPTIONAL = {'global-memory', 'local-vault'}
+DEFAULT = ['core', 'claude-clay', 'agents', 'subagent', 'design-intelligence', 'officecli']
+
+
+def checked(base, relative):
+    path = base / relative
+    if not path.is_relative_to(base) or path.resolve() != path or '..' in path.parts:
+        raise ValueError(f'拒绝链接或越界路径：{path}')
+    return path
+
+
+def dlc_files(root, name):
+    folder = checked(root, Path(name) / '.pi')
+    if not folder.is_dir():
+        raise ValueError('缺少项目模块目录')
+    for file in sorted(folder.rglob('*')):
+        checked(root, file)
+        if file.is_file():
+            yield Path('.pi') / file.relative_to(folder), file.read_bytes()
+
+
+def dlc(args):
+    with tempfile.TemporaryDirectory(prefix='pi-dlc-') as tmp:
+        root = Path(tmp).resolve()
+        local = os.environ.get('PI_DLC_DIR')
+        if local:
+            root = Path(local).expanduser().resolve(strict=True)
+        else:
+            repo = 'https://github.com/KimJong-cun/pi-dlc.git'
+            subprocess.run(['git', '-c', 'core.autocrlf=false', 'clone', '-q', '--depth=1',
+                            '--branch', 'main', repo, str(root)], check=True)
+        for item in json.loads(checked(root, 'index.json').read_bytes()):
+            name = item['name']
+            if not name or not all(c.isalnum() or c in '-_' for c in name):
+                raise ValueError('无效模块名')
+            if args.module == 'list':
+                print(name, item['version'], item['description'])
+            elif args.bundle == name:
+                manifest = json.loads(checked(root, Path(name) / 'manifest.json').read_bytes())
+                if manifest != item:
+                    raise ValueError('模块清单和索引不一致')
+                apply(Path.cwd().resolve(), dlc_files(root, name), args)
+                return
+        if args.module == 'install':
+            raise ValueError('未知 DLC')
+
+
+def resources(names, setup, backup):
+    for name in names:
+        module = MODULES[name]
+        for leaf in module['files']:
+            relative = Path(module['live']) / leaf
+            src = checked(LIVE, relative) if backup else checked(ROOT, Path(module['repo']) / leaf)
+            if not backup or src.is_file():
+                yield relative, src.read_bytes()
+    if backup:
+        return
+    if 'core' in names and not checked(LIVE, 'settings.json').exists():
+        config = json.loads((ROOT / 'core/settings.json').read_bytes())
+        if 'pi-lsp-global' not in names:
+            config.pop('extensions', None)
+        if 'claude-clay' not in names:
+            config.pop('theme', None)
+        if not setup:
+            for key in ('defaultProvider', 'defaultModel'):
+                config.pop(key, None)
+        yield Path('settings.json'), (json.dumps(config, indent=2) + '\n').encode()
+    if setup:
+        url = os.environ.get('PI_CODEX_BASE_URL', '').strip()
+        parsed = urlsplit(url)
+        if (parsed.scheme != 'https' or not parsed.hostname or parsed.username is not None
+                or parsed.query or parsed.fragment or '\\' in url or any(c.isspace() for c in url)):
+            raise ValueError('需要不含凭据的 HTTPS 服务地址')
+        models = json.loads((ROOT / 'core/models.example.json').read_bytes())
+        models['providers']['codex']['baseUrl'] = url.rstrip('/')
+        yield Path('models.json'), json.dumps(models, indent=2).encode()
+
+
+def apply(base, files, args):
+    plan = {}
+    for rel, data in files:
+        dst = checked(base, rel)
+        if dst in plan and plan[dst] != data:
+            raise ValueError(f'模块冲突：{rel}')
+        if dst.exists():
+            if dst.read_bytes() == data:
+                continue
+            if not args.replace or (args.action == 'dlc' and rel.name == 'project.md'):
+                raise ValueError(f'文件不同，未写入：{dst}')
+        plan[dst] = data
+    for path, data in plan.items():
+        print(path)
+        if args.dry_run:
+            continue
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:
+            tmp = Path(handle.name)
+            handle.write(data)
+        try:
+            os.replace(tmp, path)
+        finally:
+            tmp.unlink(missing_ok=True)
+    print('预计变更' if args.dry_run else '已写入', len(plan))
+
+
+def deps():
+    folder = checked(LIVE, 'npm/pi-lsp-global')
+    for leaf in ('package.json', 'package-lock.json'):
+        if checked(folder, leaf).read_bytes() != (ROOT / 'extensions/pi-lsp-global' / leaf).read_bytes():
+            raise ValueError('本地 LSP 依赖清单不同，停止安装')
+    subprocess.run([shutil.which('npm.cmd' if os.name == 'nt' else 'npm') or 'npm',
+                    'ci', '--ignore-scripts', '--no-audit', '--no-fund'], cwd=folder, check=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('action', choices=['install', 'setup', 'update', 'list', 'backup', 'doctor', 'deps', 'dlc'])
+    parser.add_argument('module', nargs='?')
+    parser.add_argument('bundle', nargs='?')
+    parser.add_argument('--dry-run', action='store_true')
+    parser.add_argument('--replace', action='store_true')
+    args = parser.parse_args()
+    action, module = args.action, args.module
+    if action == 'dlc':
+        if (module, bool(args.bundle)) not in [('list', False), ('install', True)]:
+            parser.error('dlc list | dlc install NAME')
+        dlc(args)
+        return
+    if args.bundle or (module and (module not in {*MODULES, 'all'} or action not in ('install', 'update', 'backup'))):
+        parser.error('参数无效；使用 list 或 dlc list 查看模块')
+    if action == 'list':
+        for name, item in MODULES.items():
+            count = sum((LIVE / item['live'] / f).is_file() for f in item['files'])
+            print(name, f"{count}/{len(item['files'])}", 'opt-in' if name in OPTIONAL else '')
+        return
+    if action == 'doctor':
+        print('Pi:', LIVE, 'Python:', sys.version.split()[0])
+        for tool in ('node', 'npm', 'git', 'pi', 'rtk', 'officecli'):
+            print(tool, shutil.which(tool) or 'missing')
+        return
+    if action == 'deps':
+        if not args.dry_run:
+            deps()
+        return
+    if action == 'update' and not args.dry_run:
+        def git(*cmd):
+            return subprocess.check_output(['git', *cmd], cwd=ROOT).strip()
+        if git('branch', '--show-current') != b'main' or git('status', '--porcelain'):
+            raise ValueError('仅允许更新干净的 main 分支')
+        git('pull', '--ff-only', 'origin', 'main')
+        subprocess.run([sys.executable, '-X', 'utf8', str(ROOT / 'pi-manager'), 'install', *sys.argv[2:]], check=True)
+        return
+    setup, backup = action == 'setup', action == 'backup'
+    if setup and LIVE.exists():
+        raise ValueError('setup 仅适用于全新配置目录')
+    if module == 'all' or setup or (backup and not module):
+        names = [n for n in MODULES if backup or n not in OPTIONAL]
+    else:
+        names = [module] if module else DEFAULT
+    base = LIVE
+    if backup and not args.dry_run:
+        base = Path(tempfile.mkdtemp(prefix='pi-backup-')).resolve()
+        print('仅备份清单内模块，不含设置或密钥；请妥善保管：', base)
+    elif backup:
+        base = Path(tempfile.gettempdir()).resolve() / 'pi-backup-preview'
+    apply(base, resources(names, setup, backup), args)
+    if setup and not args.dry_run:
+        deps()
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        raise SystemExit(str(error))
